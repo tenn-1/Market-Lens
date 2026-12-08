@@ -509,7 +509,7 @@ const IND_MENU = [
 const isOn = k => k==='ma20' ? showMA20 : k==='ma200' ? showMA200 : k==='bb' ? showBB : IND[k];
 const flipInd = k => { if (k==='ma20') showMA20=!showMA20; else if (k==='ma200') showMA200=!showMA200; else if (k==='bb') showBB=!showBB; else IND[k]=!IND[k]; };
 function indMenuHTML() {
-  const intra = activeTF === '1D', dis = k => intra && (k==='ma20' || k==='ma200');
+  const intra = ['1D','3D','1W'].includes(activeTF), dis = k => intra && (k==='ma20' || k==='ma200');
   const n = Object.values(IND).filter(Boolean).length + [['ma20',showMA20],['ma200',showMA200],['bb',showBB]].filter(([k,v]) => v && !dis(k)).length;
   return `<div class="ind-menu ${indMenuOpen?'open':''}" id="indMenu">
     <button class="ind-trigger" id="indTrigger">Indicators <span class="ind-count">${n}</span> ▾</button>
@@ -562,15 +562,17 @@ async function fetchLive(ticker) {
    Retries the API every RETRY_COOLDOWN ms instead of giving up permanently,
    so if you fix/restart the backend mid-session it recovers without a reload. */
 const intraCache = {};
-async function getSeriesIntraday(ticker) {
+const tm = d => d.toLocaleTimeString('en-US',{hour:'2-digit',minute:'2-digit',hour12:false});
+async function getSeriesIntraday(ticker, days=1) {
   const co = COMPANIES.find(c=>c.ticker===ticker) || { ticker, name:ticker, sector:'N/A' };
+  const key = ticker + ':' + days;
   try {
-    let hit = intraCache[ticker];
+    let hit = intraCache[key];
     if (!hit || Date.now()-hit.ts > 55000) {
-      const res = await fetch(`${API_BASE}/api/intraday/${ticker}`, { signal: AbortSignal.timeout(60000) });
+      const res = await fetch(`${API_BASE}/api/intraday/${ticker}?days=${days}`, { signal: AbortSignal.timeout(60000) });
       const d = await res.json();
       if (!res.ok || d.error) throw new Error(d.error || 'bad response');
-      hit = intraCache[ticker] = { ts: Date.now(), d };
+      hit = intraCache[key] = { ts: Date.now(), d };
     }
     const d = hit.d, n = d.sessionBars, last = a => a.slice(a.length - n);
     apiReachable = true; updateDataSrcLabel();
@@ -579,17 +581,18 @@ async function getSeriesIntraday(ticker) {
       rsiGiven:last(d.rsi14), full:{ c:d.close, h:d.high, l:d.low } };
   } catch (e) {
     apiReachable = false; lastApiFailAt = Date.now(); updateDataSrcLabel();
-    const { prices, vols } = genPrices(co, 78);
-    const t0 = new Date(); t0.setHours(9,30,0,0);
-    const dates = prices.map((_,i) => new Date(t0.getTime()+i*300000));
-    return { live:false, intraday:true, dates, labels:dates.map(d=>d.toLocaleTimeString('en-US',{hour:'2-digit',minute:'2-digit',hour12:false})),
+    const per = days === 1 ? 78 : 26, step = days === 1 ? 300000 : 900000;   // 5-min bars for 1D, 15-min for 3D/1W
+    const { prices, vols } = genPrices(co, per*days);
+    const base = new Date(); base.setHours(9,30,0,0);
+    const dates = prices.map((_,i) => { const d = new Date(base); d.setDate(d.getDate() - (days-1-Math.floor(i/per))); d.setTime(d.getTime() + (i%per)*step); return d; });
+    return { live:false, intraday:true, dates, labels:dates.map(d => days===1 ? tm(d) : d.toLocaleDateString('en-US',{weekday:'short'})+' '+tm(d)),
       prices, vols, ma20given:null, ma200given:null, bbU:null, bbL:null, rsiGiven:null };
   }
 }
 const RETRY_COOLDOWN = 15000;
 let lastApiFailAt = 0;
 async function getSeries(ticker, nDays) {
-  if (nDays === 1) return getSeriesIntraday(ticker);
+  if (nDays <= 5) return getSeriesIntraday(ticker, nDays);
   const co = COMPANIES.find(c=>c.ticker===ticker) || { ticker, name:ticker, sector:'N/A' };
   const shouldTry = apiReachable !== false || (Date.now() - lastApiFailAt > RETRY_COOLDOWN);
   if (shouldTry) {
@@ -1037,7 +1040,7 @@ async function renderAnalysis() {
   if (IND.fib) legend.innerHTML += lg('#cbd5e1','Fib levels');
 
   /* ── Main price chart ── */
-  const skipN = Math.max(1, Math.floor(nDays/60));
+  const skipN = Math.max(1, Math.floor(prices.length/60));
   const sparseLabels = labels.map((l,i)=>i%skipN===0?l:'');
   const datasets = [
     {
@@ -1165,8 +1168,8 @@ async function renderAnalysis() {
   const cvs2 = document.getElementById('vol2Chart');
   if(compareMode && compareData.length) {
     // Volume comparison bars
-    const skip2 = Math.max(1, Math.floor(nDays/30));
-    const sparseIdx = Array.from({length:nDays},(_,i)=>i).filter(i=>i%skip2===0);
+    const skip2 = Math.max(1, Math.floor(prices.length/30));
+    const sparseIdx = Array.from({length:prices.length},(_,i)=>i).filter(i=>i%skip2===0);
     const volDs = [{
       label:co.ticker, data:sparseIdx.map(i=>+(vols[i]/1e6).toFixed(1)),
       backgroundColor:SERIES_COLORS[0]+'80', borderWidth:0

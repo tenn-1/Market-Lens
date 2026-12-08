@@ -176,30 +176,34 @@ def quotes():
 
 @app.route('/api/intraday/<ticker>')
 def intraday(ticker):
-    """Latest trading session in 5-minute bars (plus 4 prior days for indicator warm-up)."""
+    """Intraday bars for the last N sessions (N=1..5), plus extra history for indicator warm-up.
+    1 day -> 5-minute bars; 2-5 days -> 15-minute bars."""
     ticker = ticker.upper()
-    key = f'intra:{ticker}'
+    days = min(max(request.args.get('days', 1, type=int), 1), 5)
+    interval, period = ('5m', '5d') if days == 1 else ('15m', '1mo')
+    key = f'intra:{ticker}:{days}'
     hit = _cache.get(key)
     if hit and time.time() - hit[0] < 60:
         return jsonify(hit[1])
     try:
-        df = yf.Ticker(ticker).history(period='5d', interval='5m', auto_adjust=True)
+        df = yf.Ticker(ticker).history(period=period, interval=interval, auto_adjust=True)
         if df.empty:
             return jsonify({'error': f'No intraday data for {ticker}'}), 404
-        last_day = df.index[-1].date()
-        session = sum(1 for d in df.index.date if d == last_day)
+        dates = list(df.index.date)
+        keep = set(sorted(set(dates))[-days:])
+        session = sum(1 for d in dates if d in keep)
         close = df['Close']
         payload = {
             'ticker': ticker,
+            'interval': interval,
             'ts': [t.isoformat() for t in df.index],
-            'labels': df.index.strftime('%H:%M').tolist(),
+            'labels': df.index.strftime('%H:%M' if days == 1 else '%a %H:%M').tolist(),
             'close': clean(close.round(2)),
             'high': clean(df['High'].round(2)),
             'low': clean(df['Low'].round(2)),
             'volume': df['Volume'].astype(int).tolist(),
             'rsi14': clean(rsi(close).round(1)),
             'sessionBars': session,
-            'sessionDate': str(last_day),
             'fetchedAt': int(time.time()),
         }
         _cache[key] = (time.time(), payload)
